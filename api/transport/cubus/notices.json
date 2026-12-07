@@ -1,17 +1,17 @@
 {
   "type": "NoticeList",
   "version": "1.2",
-  "generated_timestamp": "2026-12-06T21:35:52+08:00",
+  "generated_timestamp": "2026-12-07T21:35:52+08:00",
   "data": [
     {
       "notice_id": "N_001",
       "status": "ACTIVE",
       "matched_stop": "CUHK_1716519434",
-      "notice_tc": "12. Temporary Relocation of Fung King Hei Building Bus Stop - Temporary Relocation of School Bus and Fare Minibus Stops - Fung King Hei Building Bus Stop",
+      "notice_tc": "Feng Jingxi Building Bus Stop Temporarily Relocated - Feng Jingxi Building Bus Stop Temporarily Relocated",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:20.312Z",
-      "date": "2026.12.05"
+      "last_crawled": "2026-12-07T20:10:20.871Z",
+      "date": "2026.12.12"
     },
     {
       "notice_id": "N_002",
@@ -20,7 +20,7 @@
       "notice_tc": "Temporary relocation of toll shuttle bus stop.",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:21.438Z",
+      "last_crawled": "2026-12-07T20:10:21.972Z",
       "date": "2026.10.20"
     },
     {
@@ -30,7 +30,7 @@
       "notice_tc": "Temporary relocation of toll minibus stop.",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:22.607Z",
+      "last_crawled": "2026-12-07T20:10:23.039Z",
       "date": "2026.09.15"
     },
     {
@@ -40,7 +40,7 @@
       "notice_tc": "Notice of Suspension of \"Employee Self-Organized Commute Bus Service\"",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:23.684Z",
+      "last_crawled": "2026-12-07T20:10:24.122Z",
       "date": "2026.09.04"
     },
     {
@@ -50,7 +50,7 @@
       "notice_tc": "Latest school bus service schedule",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:24.853Z",
+      "last_crawled": "2026-12-07T20:10:25.167Z",
       "date": "2026.09.01"
     },
     {
@@ -60,7 +60,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:24.859Z",
+      "last_crawled": "2026-12-07T20:10:25.169Z",
       "date": "2026.08.31"
     },
     {
@@ -70,7 +70,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:24.861Z",
+      "last_crawled": "2026-12-07T20:10:25.170Z",
       "date": "2026.08.29"
     },
     {
@@ -80,7 +80,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:24.879Z",
+      "last_crawled": "2026-12-07T20:10:25.171Z",
       "date": "2026.08.29"
     },
     {
@@ -90,7 +90,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:24.881Z",
+      "last_crawled": "2026-12-07T20:10:25.173Z",
       "date": "2026.08.15"
     },
     {
@@ -100,17 +100,17 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:24.888Z",
+      "last_crawled": "2026-12-07T20:10:25.174Z",
       "date": "2026.08.08"
     },
     {
       "notice_id": "N_011",
       "status": "ACTIVE",
       "matched_stop": "",
-      "notice_tc": "Ho Sin Heng Engineering Building Bus Stop Relocation - Temporary Relocation of Toll Minibus Stop – Ho Sin Heng Engineering Building Ho Sin Heng Engineering Building Bus Stop Temporary Relocation",
+      "notice_tc": "Ho Sin Hang Engineering Building Bus Stop Relocation - Temporary Relocation of Toll Minibus Stop – Ho Sin Hang Engineering Building Ho Sin Hang Engineering Building Bus Stop Temporary Relocation",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:25.999Z",
+      "last_crawled": "2026-12-07T20:10:26.344Z",
       "date": "2026.08.03"
     },
     {
@@ -120,7 +120,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.000Z",
+      "last_crawled": "2026-12-07T20:10:26.346Z",
       "date": "2026.08.01"
     },
     {
@@ -130,7 +130,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.001Z",
+      "last_crawled": "2026-12-07T20:10:26.347Z",
       "date": "2026.07.24"
     },
     {
@@ -140,7 +140,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.002Z",
+      "last_crawled": "2026-12-07T20:10:26.348Z",
       "date": "2026.07.11"
     },
     {
@@ -150,7 +150,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.003Z",
+      "last_crawled": "2026-12-07T20:10:26.349Z",
       "date": "2026.05.30"
     },
     {
@@ -160,7 +160,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.005Z",
+      "last_crawled": "2026-12-07T20:10:26.350Z",
       "date": "2026.03.27"
     },
     {
@@ -170,7 +170,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.016Z",
+      "last_crawled": "2026-12-07T20:10:26.351Z",
       "date": "2026.02.27"
     },
     {
@@ -180,7 +180,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.018Z",
+      "last_crawled": "2026-12-07T20:10:26.354Z",
       "date": "2026.02.27"
     },
     {
@@ -190,7 +190,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.020Z",
+      "last_crawled": "2026-12-07T20:10:26.355Z",
       "date": "2026.02.06"
     },
     {
@@ -200,7 +200,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.021Z",
+      "last_crawled": "2026-12-07T20:10:26.356Z",
       "date": "2026.01.17"
     },
     {
@@ -210,7 +210,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.022Z",
+      "last_crawled": "2026-12-07T20:10:26.357Z",
       "date": "2026.01.14"
     },
     {
@@ -220,7 +220,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.023Z",
+      "last_crawled": "2026-12-07T20:10:26.359Z",
       "date": "2026.01.08"
     },
     {
@@ -230,7 +230,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.025Z",
+      "last_crawled": "2026-12-07T20:10:26.360Z",
       "date": "2025.12.24"
     },
     {
@@ -240,7 +240,7 @@
       "notice_tc": "",
       "notice_en_translated": "",
       "notice_sc_translated": "",
-      "last_crawled": "2026-12-06T20:10:26.026Z",
+      "last_crawled": "2026-12-07T20:10:26.361Z",
       "date": "2025.12.24"
     }
   ]
