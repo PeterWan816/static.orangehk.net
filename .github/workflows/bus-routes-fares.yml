@@ -6,9 +6,25 @@ name: Merge bus routes and fares
 
 on:
   workflow_dispatch:
+  # pull_request and push run this file from the feature branch. A
+  # workflow_dispatch/schedule workflow is not listed until it is on the
+  # default branch, so those two triggers are what make the prototype run
+  # before any merge. JSON commits happen only on a push to the feature branch.
+  pull_request:
+    paths-ignore:
+      - api/transport/BusStopTime/bus_routes_fares.json
+      - api/transport/BusStopTime/bus_routes_fares.manifest.json
+  push:
+    branches:
+      - cursor/bus-routes-fares-action-58f7
+    paths-ignore:
+      - api/transport/BusStopTime/bus_routes_fares.json
+      - api/transport/BusStopTime/bus_routes_fares.manifest.json
   schedule:
     # 16:20 UTC daily = 00:20 HKT. CU BUS commits land around 13:35 UTC and
     # convert.yml runs Sunday 21:37 UTC. A push race still rebases; it never force-pushes.
+    # The schedule does not fire until this file is on the default branch.
+    # The commit step still refuses main.
     - cron: "20 16 * * *"
 
 permissions:
@@ -50,12 +66,47 @@ jobs:
       - name: Build merged JSON
         run: python -u scripts/bus_routes_fares/import_bus_routes_fares.py
 
+      - name: Record hash and counts
+        run: |
+          python - << 'PY'
+          import json, os
+          manifest = json.load(open("api/transport/BusStopTime/bus_routes_fares.manifest.json"))
+          summary = os.environ["GITHUB_STEP_SUMMARY"]
+          with open(summary, "a", encoding="utf-8") as handle:
+              handle.write("## Merged bus routes and fares\n\n")
+              handle.write(f"- contentHash: `{manifest['contentHash']}`\n")
+              handle.write(f"- generatedAt: `{manifest['generatedAt']}`\n")
+              handle.write(f"- counts: `{json.dumps(manifest['counts'], sort_keys=True)}`\n")
+          print(json.dumps(manifest, sort_keys=True))
+          PY
+
+      - name: Upload merged JSON
+        uses: actions/upload-artifact@v4
+        with:
+          name: bus-routes-fares
+          path: |
+            api/transport/BusStopTime/bus_routes_fares.json
+            api/transport/BusStopTime/bus_routes_fares.manifest.json
+          if-no-files-found: error
+
       - name: Commit JSON and manifest when the content hash changes
+        # pull_request checkouts are a merge ref and the token cannot update the
+        # head branch. Commits are limited to a push on the feature branch.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/cursor/bus-routes-fares-action-58f7'
         run: |
           set -euo pipefail
           OUT1="api/transport/BusStopTime/bus_routes_fares.json"
           OUT2="api/transport/BusStopTime/bus_routes_fares.manifest.json"
           BRANCH="${GITHUB_REF_NAME}"
+
+          if [ "$BRANCH" = "main" ] || [ "$BRANCH" = "master" ]; then
+            echo "Refusing to commit or push to ${BRANCH}."
+            exit 1
+          fi
+          if [ "$BRANCH" != "cursor/bus-routes-fares-action-58f7" ]; then
+            echo "Refusing to commit on ${BRANCH}. JSON commits stay on the feature branch."
+            exit 1
+          fi
 
           protected=$(git status --porcelain -- api/transport/cubus api/transport/BusStopTime/bus_routes_google.json)
           if [ -n "$protected" ]; then
