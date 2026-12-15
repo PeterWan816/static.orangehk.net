@@ -1,0 +1,107 @@
+# Merged Bus Aura routes/fares JSON.
+# Separate from convert.yml, which only refreshes bus_routes_google.json (route lines).
+# This workflow must not stage api/transport/cubus/ or bus_routes_google.json.
+
+name: Merge bus routes and fares
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 16:20 UTC daily = 00:20 HKT. CU BUS commits land around 13:35 UTC and
+    # convert.yml runs Sunday 21:37 UTC. A push race still rebases; it never force-pushes.
+    - cron: "20 16 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bus-routes-fares
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Unit tests
+        run: python scripts/bus_routes_fares/test_merge_logic.py
+
+      - name: Refuse dirty protected paths
+        run: |
+          set -euo pipefail
+          dirty=$(git status --porcelain -- api/transport/cubus api/transport/BusStopTime/bus_routes_google.json)
+          if [ -n "$dirty" ]; then
+            echo "Protected paths are dirty before the import:"
+            echo "$dirty"
+            exit 1
+          fi
+
+      - name: Build merged JSON
+        run: python -u scripts/bus_routes_fares/import_bus_routes_fares.py
+
+      - name: Commit JSON and manifest when the content hash changes
+        run: |
+          set -euo pipefail
+          OUT1="api/transport/BusStopTime/bus_routes_fares.json"
+          OUT2="api/transport/BusStopTime/bus_routes_fares.manifest.json"
+          BRANCH="${GITHUB_REF_NAME}"
+
+          protected=$(git status --porcelain -- api/transport/cubus api/transport/BusStopTime/bus_routes_google.json)
+          if [ -n "$protected" ]; then
+            echo "Protected paths became dirty during the import:"
+            echo "$protected"
+            exit 1
+          fi
+
+          unexpected=$(git status --porcelain | awk '{print $NF}' | grep -v -e "^${OUT1}$" -e "^${OUT2}$" || true)
+          if [ -n "$unexpected" ]; then
+            echo "Unexpected dirty paths:"
+            echo "$unexpected"
+            exit 1
+          fi
+
+          if [ -z "$(git status --porcelain -- "$OUT1" "$OUT2")" ]; then
+            echo "contentHash unchanged. Exiting without a commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$OUT1" "$OUT2"
+          staged=$(git diff --cached --name-only)
+          printf '%s\n' "$staged" | grep -qx "$OUT1"
+          printf '%s\n' "$staged" | grep -qx "$OUT2"
+          if [ "$(printf '%s\n' "$staged" | wc -l)" -ne 2 ]; then
+            echo "Refusing to commit unexpected staged paths:"
+            echo "$staged"
+            exit 1
+          fi
+
+          hash=$(python -c 'import json; print(json.load(open("'"$OUT2"'"))["contentHash"])')
+          git commit -m "Update merged bus routes and fares JSON" -m "contentHash: ${hash}"
+
+          for attempt in 1 2 3 4 5; do
+            if ! git pull --rebase origin "$BRANCH"; then
+              git rebase --abort || true
+              echo "Rebase failed. Not force-pushing."
+              exit 1
+            fi
+            if git push origin "HEAD:${BRANCH}"; then
+              exit 0
+            fi
+            echo "Push attempt ${attempt} raced. Retrying. Not force-pushing."
+            sleep $((attempt * 5))
+          done
+          echo "Failed to push without a force-push."
+          exit 1
