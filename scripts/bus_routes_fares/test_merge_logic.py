@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compare_bus_routes_fares as compare
+import import_bus_routes_fares as importer
 import merge_logic as merge
 
 
@@ -275,6 +276,20 @@ class ImportTests(unittest.TestCase):
         self.assertIsNone(merge.sharp_drop_reason({"routes": 100, "stops": 100, "routeStops": 100}, {"routes": 90, "stops": 100, "routeStops": 100}))
         self.assertIsNotNone(merge.sharp_drop_reason({"routes": 100, "stops": 100, "routeStops": 100}, {"routes": 80, "stops": 100, "routeStops": 100}))
         self.assertIsNotNone(merge.below_minimum_reason({"routes": 10, "stops": 10, "routeStops": 10}))
+
+
+class KmbStopDownloadTests(unittest.TestCase):
+    def test_terminal_stop_ids_follow_the_kmb_variant_key(self) -> None:
+        payload = {
+            "data": [
+                {"route": "1", "bound": "O", "service_type": "1", "seq": "2", "stop": "B"},
+                {"route": "1", "bound": "O", "service_type": "1", "seq": "1", "stop": "A"},
+                {"route": "1", "bound": "outbound", "service_type": "1", "seq": "3", "stop": "C"},
+                {"route": "1", "bound": "I", "service_type": "1", "seq": "1", "stop": "C"},
+                {"route": "1", "bound": "I", "service_type": "1", "seq": "2", "stop": "A"},
+            ]
+        }
+        self.assertEqual(importer.terminal_stop_ids(payload), ["A", "C"])
 
 
 class CompareTests(unittest.TestCase):

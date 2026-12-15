@@ -18,6 +18,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -72,41 +73,188 @@ def assert_output_allowed(path: Path) -> None:
         raise SourceFailure(f"output must stay under api/transport/BusStopTime/: {text}")
 
 
-def http_get(url: str, timeout: float = 120, retries: int = 4) -> bytes:
-    """GET with retries. Transient 403/429/5xx are retried; other HTTP errors fail."""
-    last_error: Exception | None = None
+def _http_error_detail(exc: urllib.error.HTTPError) -> str:
+    """Headers and a short body. Azure Front Door's 403 page says what it blocked."""
+    try:
+        raw = exc.read(500)
+    except Exception:
+        raw = b""
+    text = raw.decode("utf-8", "replace").replace("\n", " ").strip()[:300]
+    bits = [f"HTTP {exc.code} {exc.reason}"]
+    for key in ("server", "via", "x-azure-ref", "x-cache", "cf-ray", "content-type"):
+        value = exc.headers.get(key) if exc.headers else None
+        if value:
+            bits.append(f"{key}={value}")
+    if text:
+        bits.append(f"body={text}")
+    return "; ".join(bits)
+
+
+def http_get(
+    url: str,
+    timeout: float = 120,
+    retries: int = 4,
+    throttle_waits: tuple[int, ...] = (2, 4, 8),
+) -> bytes:
+    """GET with retries. 403/429 wait longer: etabus sits behind Azure Front Door.
+
+    GitHub-hosted runners are also on Azure. The bulk stop list answered 403
+    on all four tries inside seven seconds, immediately after route-stop
+    succeeded. A short retry never leaves that block.
+    """
+    last_detail = "no response"
     for attempt in range(retries):
         request = urllib.request.Request(
             url,
-            headers={"Accept": "application/json, application/xml, text/xml, */*", "User-Agent": USER_AGENT},
+            headers={
+                "Accept": "application/json, application/xml, text/xml, */*",
+                "User-Agent": USER_AGENT,
+            },
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as exc:
-            last_error = exc
+            last_detail = _http_error_detail(exc)
+            print(f"GET attempt {attempt + 1}/{retries} {url} {last_detail}", flush=True)
             if exc.code not in (403, 429, 500, 502, 503, 504):
-                raise SourceFailure(f"GET {url} failed: HTTP {exc.code}") from exc
+                raise SourceFailure(f"GET {url} failed: {last_detail}") from exc
+            if attempt + 1 >= retries:
+                break
+            wait = throttle_waits[min(attempt, len(throttle_waits) - 1)] if exc.code in (403, 429) else min(2**attempt, 8)
+            print(f"waiting {wait}s before retry", flush=True)
+            time.sleep(wait)
         except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            last_error = exc
-        if attempt + 1 < retries:
+            last_detail = str(exc)
+            print(f"GET attempt {attempt + 1}/{retries} {url} {last_detail}", flush=True)
+            if attempt + 1 >= retries:
+                break
             time.sleep(min(2**attempt, 8))
-    raise SourceFailure(f"GET {url} failed after {retries} tries: {last_error}")
+    raise SourceFailure(f"GET {url} failed after {retries} tries: {last_detail}")
 
 
-def cached_bytes(cache: Path, name: str, url: str, refresh: bool, timeout: float = 120) -> bytes:
+def cached_bytes(
+    cache: Path,
+    name: str,
+    url: str,
+    refresh: bool,
+    timeout: float = 120,
+    retries: int = 4,
+    throttle_waits: tuple[int, ...] = (2, 4, 8),
+) -> bytes:
     path = cache / name
     if path.is_file() and path.stat().st_size > 0 and not refresh:
         print(f"cache {name} ({path.stat().st_size} bytes)", flush=True)
         return path.read_bytes()
     print(f"download {url}", flush=True)
-    data = http_get(url, timeout=timeout)
+    data = http_get(url, timeout=timeout, retries=retries, throttle_waits=throttle_waits)
     if not data:
         raise SourceFailure(f"empty response from {url}")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     print(f"saved {name} ({len(data)} bytes)", flush=True)
     return data
+
+
+def terminal_stop_ids(route_stop_payload: object) -> list[str]:
+    """First and last stop of each KMB variant. Matching only needs those names."""
+    rows = route_stop_payload.get("data") if isinstance(route_stop_payload, dict) else None
+    if not isinstance(rows, list):
+        return []
+    grouped: dict[tuple[str, str, str], list[tuple[int, str]]] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        seq_text = _as_str(item.get("seq"))
+        if not seq_text.isdigit():
+            continue
+        key = (
+            _as_str(item.get("route")).upper(),
+            merge.normalized_bound(_as_str(item.get("bound"))),
+            _as_str(item.get("service_type")),
+        )
+        grouped.setdefault(key, []).append((int(seq_text), _as_str(item.get("stop"))))
+    ordered_ids: list[str] = []
+    seen: set[str] = set()
+    for stops in grouped.values():
+        stops.sort()
+        for stop_id in (stops[0][1], stops[-1][1]):
+            if stop_id and stop_id not in seen:
+                seen.add(stop_id)
+                ordered_ids.append(stop_id)
+    return ordered_ids
+
+
+def download_kmb_stop_catalogue(cache: Path, refresh: bool, route_stop_blob: bytes) -> bytes:
+    """Bulk stop list, then the per-stop API if Front Door keeps returning 403.
+
+    The per-stop payload is the same stop object the bulk list contains. Only
+    terminal stops are requested, which is every name the KMB matcher reads.
+    """
+    try:
+        # The stop list is documented as a once-a-day download. Give a 403
+        # time to expire before treating the runner as blocked.
+        return cached_bytes(
+            cache,
+            "kmb/stop.json",
+            KMB_STOP_URL,
+            refresh,
+            timeout=180,
+            retries=4,
+            throttle_waits=(20, 45, 90),
+        )
+    except SourceFailure as exc:
+        if "HTTP 403" not in str(exc):
+            raise
+        print(f"bulk KMB stop list blocked: {exc}", flush=True)
+        print("falling back to per-stop KMB stop API for terminal names", flush=True)
+
+    payload = _load_json(route_stop_blob, KMB_ROUTE_STOP_URL)
+    stop_ids = terminal_stop_ids(payload)
+    if len(stop_ids) < 500:
+        raise SourceFailure(f"KMB route-stop file did not yield enough terminal stops ({len(stop_ids)})")
+    records: list[dict] = []
+    consecutive_forbidden = 0
+    last_forbidden = ""
+    for index, stop_id in enumerate(stop_ids, start=1):
+        url = KMB_STOP_URL + "/" + urllib.parse.quote(stop_id, safe="")
+        try:
+            blob = cached_bytes(
+                cache,
+                f"kmb/stop/{stop_id}.json",
+                url,
+                refresh,
+                timeout=45,
+                retries=3,
+                throttle_waits=(15, 40),
+            )
+        except SourceFailure as exc:
+            if "HTTP 403" in str(exc):
+                consecutive_forbidden += 1
+                last_forbidden = str(exc)
+                print(f"per-stop 403 {stop_id} ({consecutive_forbidden} in a row)", flush=True)
+                if consecutive_forbidden >= 3:
+                    raise SourceFailure(
+                        "KMB stop catalogue is blocked from this runner. "
+                        f"Bulk list and per-stop both returned 403. Last response: {last_forbidden}"
+                    ) from exc
+                continue
+            print(f"skip stop {stop_id}: {exc}", flush=True)
+            continue
+        consecutive_forbidden = 0
+        body = _load_json(blob, url)
+        data = body.get("data") if isinstance(body, dict) else None
+        if isinstance(data, dict) and _as_str(data.get("stop")) and _as_str(data.get("name_tc")):
+            records.append(data)
+        if index % 100 == 0 or index == len(stop_ids):
+            print(f"KMB terminal stops {index}/{len(stop_ids)} named={len(records)}", flush=True)
+        time.sleep(0.35)
+    if len(records) < 1000:
+        raise SourceFailure(
+            f"KMB terminal stop fallback only named {len(records)} of {len(stop_ids)} stops. Last 403: {last_forbidden}"
+        )
+    print(f"KMB terminal stop fallback named {len(records)} stops", flush=True)
+    return json.dumps({"type": "StopList", "version": "1.0", "data": records}, ensure_ascii=False).encode("utf-8")
 
 
 def _as_str(value: object) -> str:
@@ -428,10 +576,13 @@ def run(output: Path, manifest: Path, cache: Path, refresh: bool) -> int:
     if len(routes) < 1500 or len(route_stops) < 40000 or len(stop_locations) < 5000:
         raise SourceFailure("government XML parsed to an unexpectedly small dataset")
 
-    kmb_map = build_kmb_map(
-        cached_bytes(cache, "kmb/route-stop.json", KMB_ROUTE_STOP_URL, refresh, timeout=180),
-        cached_bytes(cache, "kmb/stop.json", KMB_STOP_URL, refresh, timeout=180),
-    )
+    route_stop_blob = cached_bytes(cache, "kmb/route-stop.json", KMB_ROUTE_STOP_URL, refresh, timeout=180)
+    # Front Door has been returning 403 on the bulk stop list a few seconds
+    # after route-stop. A short pause keeps the two daily calls from looking
+    # like a burst.
+    time.sleep(5)
+    stop_blob = download_kmb_stop_catalogue(cache, refresh, route_stop_blob)
+    kmb_map = build_kmb_map(route_stop_blob, stop_blob)
     ctb_map = build_ctb_map(cache, refresh)
     nlb_variants = build_nlb_variants(cache, refresh)
 

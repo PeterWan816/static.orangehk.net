@@ -32,7 +32,9 @@ permissions:
 
 concurrency:
   group: bus-routes-fares
-  cancel-in-progress: false
+  # Push and pull_request both start for the same commit. One run is enough;
+  # a second bulk download is what made Front Door return 403.
+  cancel-in-progress: true
 
 jobs:
   merge:
