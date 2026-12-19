@@ -1,0 +1,10 @@
+{
+  "contentHash": "aed9b60d06ca1ecea9d21dceca35f84f0357b21acfc56685347339e0c70a2c62",
+  "counts": {
+    "routeStops": 69271,
+    "routes": 3531,
+    "stops": 13004
+  },
+  "generatedAt": "2026-12-15T08:03:40Z",
+  "schema": 1
+}
