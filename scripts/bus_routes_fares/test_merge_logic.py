@@ -279,6 +279,21 @@ class ImportTests(unittest.TestCase):
         self.assertIsNotNone(merge.below_minimum_reason({"routes": 10, "stops": 10, "routeStops": 10}))
 
 
+class KmbRouteFallbackTests(unittest.TestCase):
+    def test_route_rows_can_be_built_from_sequences(self) -> None:
+        sequences = {
+            ("872", "O", "1"): [
+                operators.OperatorStop("A", 1, "沙田", "Sha Tin"),
+                operators.OperatorStop("B", 2, "馬場", "Racecourse"),
+            ]
+        }
+        rows = importer.kmb_route_rows_from_sequences(sequences)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["route"], "872")
+        self.assertEqual(rows[0]["orig_tc"], "沙田")
+        self.assertEqual(rows[0]["dest_en"], "Racecourse")
+
+
 class KmbStopDownloadTests(unittest.TestCase):
     def test_terminal_stop_ids_follow_the_kmb_variant_key(self) -> None:
         payload = {

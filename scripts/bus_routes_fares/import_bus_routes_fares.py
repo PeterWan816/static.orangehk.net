@@ -612,8 +612,57 @@ def parse_kmb_sequences(
     return grouped
 
 
-def load_kmb_route_rows(cache: Path, refresh: bool) -> list[dict]:
-    blob = cached_bytes(cache, "kmb/route.json", KMB_ROUTE_URL, refresh, timeout=120)
+def kmb_route_rows_from_sequences(
+    sequences: dict[tuple[str, str, str], list[operators.OperatorStop]],
+) -> list[dict]:
+    """Build KMB-only candidates from the route-stop file already downloaded.
+
+    The route list is a second call to data.etabus.gov.hk. GitHub runners have
+    been answered with 403 after the earlier KMB downloads. The route-stop file
+    already has route, bound, and service type. Origin and destination names
+    come from the first and last stops.
+    """
+    rows: list[dict] = []
+    for (route, bound, service), stops in sequences.items():
+        if not stops:
+            continue
+        rows.append(
+            {
+                "route": route,
+                "bound": bound,
+                "service_type": service,
+                "orig_tc": stops[0].name_tc,
+                "orig_en": stops[0].name_en,
+                "dest_tc": stops[-1].name_tc,
+                "dest_en": stops[-1].name_en,
+            }
+        )
+    return rows
+
+
+def load_kmb_route_rows(
+    cache: Path,
+    refresh: bool,
+    sequences: dict[tuple[str, str, str], list[operators.OperatorStop]] | None = None,
+) -> list[dict]:
+    try:
+        blob = cached_bytes(
+            cache,
+            "kmb/route.json",
+            KMB_ROUTE_URL,
+            refresh,
+            timeout=120,
+            retries=4,
+            throttle_waits=(20, 45, 90),
+        )
+    except SourceFailure as exc:
+        if sequences and "HTTP 403" in str(exc):
+            print(f"KMB route list blocked, using route-stop sequences: {exc}", flush=True)
+            rows = kmb_route_rows_from_sequences(sequences)
+            if len(rows) < 500:
+                raise SourceFailure("KMB route-stop sequences could not replace the blocked route list") from exc
+            return rows
+        raise
     payload = _load_json(blob, KMB_ROUTE_URL)
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or len(rows) < 500:
@@ -809,6 +858,12 @@ def run(output: Path, manifest: Path, cache: Path, refresh: bool) -> int:
     time.sleep(5)
     stop_blob = download_kmb_stop_catalogue(cache, refresh, route_stop_blob)
     kmb_map = build_kmb_map(route_stop_blob, stop_blob)
+    # Fetch the KMB route list while this host is still accepting KMB calls.
+    # A later call, after the Citybus stop catalogue, has been answered with 403.
+    time.sleep(5)
+    kmb_catalogue = parse_kmb_catalogue(stop_blob)
+    kmb_sequences = parse_kmb_sequences(route_stop_blob, kmb_catalogue)
+    kmb_route_rows = load_kmb_route_rows(cache, refresh, kmb_sequences)
     ctb_map = build_ctb_map(cache, refresh)
     nlb_variants = build_nlb_variants(cache, refresh)
 
@@ -816,11 +871,8 @@ def run(output: Path, manifest: Path, cache: Path, refresh: bool) -> int:
     arrays = merge.perform_import(routes, route_stops, stop_locations, kmb_map, ctb_map, nlb_variants)
 
     print("merging operator stop sequences", flush=True)
-    kmb_catalogue = parse_kmb_catalogue(stop_blob)
-    kmb_sequences = parse_kmb_sequences(route_stop_blob, kmb_catalogue)
     ctb_sequences, ctb_catalogue = load_ctb_sequences_and_catalogue(cache, refresh)
     nlb_sequences, nlb_catalogue = load_nlb_sequences_and_catalogue(cache)
-    kmb_route_rows = load_kmb_route_rows(cache, refresh)
     arrays = operators.apply_operator_sequences(
         arrays,
         kmb_sequences,

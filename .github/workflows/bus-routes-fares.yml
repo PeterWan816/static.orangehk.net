@@ -38,9 +38,10 @@ permissions:
 
 concurrency:
   group: bus-routes-fares
-  # Push and pull_request both start for the same commit. One run is enough;
-  # a second bulk download is what made Front Door return 403.
-  cancel-in-progress: true
+  # Push and pull_request both start for the same commit. Queue the second run
+  # instead of cancelling the first. The push run is the one allowed to commit
+  # the JSON onto this feature branch.
+  cancel-in-progress: false
 
 jobs:
   merge:
