@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Download government XML plus KMB, Citybus, and NLB feeds and write one JSON.
 
-The merge matches GovTransitDataManager.performImport on BusStopApp-IOS- 474a0bf.
-Output stays under api/transport/BusStopTime/. This script refuses to write
-bus_routes_google.json or anything under api/transport/cubus/.
+The government import matches GovTransitDataManager.performImport. The
+operator merge then keeps the full KMB, Citybus, and NLB stop sequences.
+Output stays under api/transport/BusStopTime/, which is the same repository
+path static.orangehk.net serves:
+https://static.orangehk.net/api/transport/BusStopTime/bus_routes_fares.json
+https://static.orangehk.net/api/transport/BusStopTime/bus_routes_fares.manifest.json
+This script refuses to write bus_routes_google.json or anything under
+api/transport/cubus/.
 
 Exit 0 when the file is written or when contentHash is unchanged.
-Exit 1 when a source fails, counts drop sharply, or a locked case fails.
+Exit 1 when a source fails, the route-stop line count is fewer than the
+previous file, the manifest hash does not match, or a locked case fails.
 The previous JSON is left in place on failure.
 """
 
@@ -27,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import merge_logic as merge
+import operator_merge as operators
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = ROOT / "api/transport/BusStopTime/bus_routes_fares.json"
@@ -36,6 +43,7 @@ DEFAULT_CACHE = Path(os.environ.get("BUS_FARES_CACHE", "/tmp/bus-fares-cache"))
 GOV_BASE = "https://static.data.gov.hk/td/routes-fares-xml"
 KMB_ROUTE_STOP_URL = "https://data.etabus.gov.hk/v1/transport/kmb/route-stop"
 KMB_STOP_URL = "https://data.etabus.gov.hk/v1/transport/kmb/stop"
+KMB_ROUTE_URL = "https://data.etabus.gov.hk/v1/transport/kmb/route"
 CTB_ROUTE_URL = "https://rt.data.gov.hk/v2/transport/citybus/route/CTB"
 NLB_ROUTE_URL = "https://rt.data.gov.hk/v2/transport/nlb/route.php?action=list"
 
@@ -529,6 +537,224 @@ def build_nlb_variants(cache: Path, refresh: bool) -> list[merge.Variant]:
     return variants
 
 
+def _as_float(value: object) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def parse_kmb_catalogue(stop_blob: bytes) -> operators.StopCatalogue:
+    payload = _load_json(stop_blob, KMB_STOP_URL)
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or len(rows) < 4000:
+        raise SourceFailure("KMB stop catalogue is missing or truncated")
+    catalogue = operators.StopCatalogue()
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        stop_id = _as_str(item.get("stop"))
+        if not stop_id:
+            continue
+        catalogue.stops[stop_id] = operators.OperatorStop(
+            stop_id=stop_id,
+            seq=0,
+            name_tc=_as_str(item.get("name_tc")),
+            name_en=_as_str(item.get("name_en")),
+            lat=_as_float(item.get("lat")),
+            lon=_as_float(item.get("long")),
+        )
+    return catalogue
+
+
+def parse_kmb_sequences(
+    route_stop_blob: bytes, catalogue: operators.StopCatalogue
+) -> dict[tuple[str, str, str], list[operators.OperatorStop]]:
+    payload = _load_json(route_stop_blob, KMB_ROUTE_STOP_URL)
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise SourceFailure("KMB route-stop feed has no data array")
+    grouped: dict[tuple[str, str, str], list[operators.OperatorStop]] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        seq_text = _as_str(item.get("seq"))
+        stop_id = _as_str(item.get("stop"))
+        if not seq_text.isdigit() or not stop_id:
+            continue
+        key = (
+            _as_str(item.get("route")).upper(),
+            merge.normalized_bound(_as_str(item.get("bound"))),
+            _as_str(item.get("service_type")) or "1",
+        )
+        detail = catalogue.get(stop_id)
+        grouped.setdefault(key, []).append(
+            operators.OperatorStop(
+                stop_id=stop_id,
+                seq=int(seq_text),
+                name_tc=detail.name_tc if detail else "",
+                name_en=detail.name_en if detail else "",
+                lat=detail.lat if detail else None,
+                lon=detail.lon if detail else None,
+            )
+        )
+    for key, stops in grouped.items():
+        grouped[key] = sorted(stops, key=lambda stop: stop.seq)
+    if len(grouped) < 1000:
+        raise SourceFailure(f"KMB sequences look truncated ({len(grouped)})")
+    return grouped
+
+
+def load_kmb_route_rows(cache: Path, refresh: bool) -> list[dict]:
+    blob = cached_bytes(cache, "kmb/route.json", KMB_ROUTE_URL, refresh, timeout=120)
+    payload = _load_json(blob, KMB_ROUTE_URL)
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or len(rows) < 500:
+        raise SourceFailure("KMB route list failed")
+    return [item for item in rows if isinstance(item, dict)]
+
+
+def load_ctb_sequences_and_catalogue(
+    cache: Path, refresh: bool
+) -> tuple[dict[str, list[operators.OperatorStop]], operators.StopCatalogue]:
+    route_dir = cache / "ctb" / "route-stop"
+    if not route_dir.is_dir():
+        raise SourceFailure("Citybus route-stop cache is missing")
+    sequences: dict[str, list[operators.OperatorStop]] = {}
+    stop_ids: set[str] = set()
+    for path in sorted(route_dir.glob("*.json")):
+        name = path.stem  # 307-outbound
+        if name.endswith("-outbound"):
+            route, bound = name[: -len("-outbound")], "O"
+        elif name.endswith("-inbound"):
+            route, bound = name[: -len("-inbound")], "I"
+        else:
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list) or not data:
+            continue
+        stops: list[operators.OperatorStop] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            seq = item.get("seq")
+            stop_id = _as_str(item.get("stop"))
+            if isinstance(seq, bool) or not isinstance(seq, (int, float)) or not stop_id:
+                continue
+            stops.append(operators.OperatorStop(stop_id=stop_id, seq=int(seq)))
+            stop_ids.add(stop_id)
+        if stops:
+            sequences[f"{route.upper()}-{bound}"] = sorted(stops, key=lambda stop: stop.seq)
+    if len(sequences) < 100:
+        raise SourceFailure(f"Citybus sequences look truncated ({len(sequences)})")
+
+    catalogue = operators.StopCatalogue()
+    missing = 0
+
+    def fetch_stop(stop_id: str) -> tuple[str, operators.OperatorStop | None]:
+        url = f"https://rt.data.gov.hk/v2/transport/citybus/stop/{stop_id}"
+        body = _ctb_get_json(cache, f"ctb/stop/{stop_id}.json", url, refresh)
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, dict):
+            return stop_id, None
+        return stop_id, operators.OperatorStop(
+            stop_id=stop_id,
+            seq=0,
+            name_tc=_as_str(data.get("name_tc")),
+            name_en=_as_str(data.get("name_en")),
+            lat=_as_float(data.get("lat")),
+            lon=_as_float(data.get("long")),
+        )
+
+    print(f"Citybus stop catalogue lookups={len(stop_ids)}", flush=True)
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        futures = [pool.submit(fetch_stop, stop_id) for stop_id in sorted(stop_ids)]
+        done = 0
+        for future in as_completed(futures):
+            stop_id, detail = future.result()
+            done += 1
+            if detail is None:
+                missing += 1
+            else:
+                catalogue.stops[stop_id] = detail
+            if done % 200 == 0 or done == len(futures):
+                print(f"Citybus stops {done}/{len(futures)} missing={missing}", flush=True)
+    if missing > max(10, int(len(stop_ids) * 0.05)):
+        raise SourceFailure(f"Citybus stop catalogue error rate too high ({missing}/{len(stop_ids)})")
+
+    for key, stops in sequences.items():
+        filled = []
+        for stop in stops:
+            detail = catalogue.get(stop.stop_id)
+            if detail is None:
+                filled.append(stop)
+            else:
+                filled.append(
+                    operators.OperatorStop(
+                        stop_id=stop.stop_id,
+                        seq=stop.seq,
+                        name_tc=detail.name_tc,
+                        name_en=detail.name_en,
+                        lat=detail.lat,
+                        lon=detail.lon,
+                    )
+                )
+        sequences[key] = filled
+    return sequences, catalogue
+
+
+def load_nlb_sequences_and_catalogue(
+    cache: Path,
+) -> tuple[dict[str, list[operators.OperatorStop]], operators.StopCatalogue]:
+    stop_dir = cache / "nlb" / "stops"
+    if not stop_dir.is_dir():
+        raise SourceFailure("NLB stop cache is missing")
+    sequences: dict[str, list[operators.OperatorStop]] = {}
+    catalogue = operators.StopCatalogue()
+    for path in sorted(stop_dir.glob("*.json")):
+        route_id = path.stem
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        rows = payload.get("stops") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or not rows:
+            continue
+        stops: list[operators.OperatorStop] = []
+        for index, item in enumerate(rows, start=1):
+            if not isinstance(item, dict):
+                continue
+            stop_id = _as_str(item.get("stopId"))
+            if not stop_id:
+                continue
+            detail = operators.OperatorStop(
+                stop_id=stop_id,
+                seq=index,
+                name_tc=_as_str(item.get("stopName_c") or item.get("stopNameC")),
+                name_en=_as_str(item.get("stopName_e") or item.get("stopNameE")),
+                lat=_as_float(item.get("latitude")),
+                lon=_as_float(item.get("longitude")),
+            )
+            stops.append(detail)
+            catalogue.stops[stop_id] = detail
+        if stops:
+            sequences[route_id] = stops
+    if not sequences:
+        raise SourceFailure("NLB sequences are missing")
+    return sequences, catalogue
+
+
 def load_previous_arrays(path: Path) -> dict[str, list] | None:
     if not path.is_file():
         return None
@@ -586,8 +812,25 @@ def run(output: Path, manifest: Path, cache: Path, refresh: bool) -> int:
     ctb_map = build_ctb_map(cache, refresh)
     nlb_variants = build_nlb_variants(cache, refresh)
 
-    print("merging", flush=True)
+    print("merging government import", flush=True)
     arrays = merge.perform_import(routes, route_stops, stop_locations, kmb_map, ctb_map, nlb_variants)
+
+    print("merging operator stop sequences", flush=True)
+    kmb_catalogue = parse_kmb_catalogue(stop_blob)
+    kmb_sequences = parse_kmb_sequences(route_stop_blob, kmb_catalogue)
+    ctb_sequences, ctb_catalogue = load_ctb_sequences_and_catalogue(cache, refresh)
+    nlb_sequences, nlb_catalogue = load_nlb_sequences_and_catalogue(cache)
+    kmb_route_rows = load_kmb_route_rows(cache, refresh)
+    arrays = operators.apply_operator_sequences(
+        arrays,
+        kmb_sequences,
+        ctb_sequences,
+        nlb_sequences,
+        kmb_catalogue,
+        ctb_catalogue,
+        nlb_catalogue,
+    )
+    arrays = operators.add_kmb_only_routes(arrays, kmb_route_rows, kmb_sequences, kmb_catalogue)
     current_counts = merge.counts_of(arrays)
     print(f"counts {json.dumps(current_counts, sort_keys=True)}", flush=True)
     company_counts: dict[str, int] = {}
@@ -598,7 +841,9 @@ def run(output: Path, manifest: Path, cache: Path, refresh: bool) -> int:
         ratio = (matched / eligible) if eligible else 0
         print(f"match {name} {matched}/{eligible} ({ratio:.1%})", flush=True)
 
-    report = merge.locked_case_report(arrays["routes"], arrays["stops"], gov_routes=routes)
+    report = merge.locked_case_report(
+        arrays["routes"], arrays["stops"], gov_routes=routes, route_stops=arrays["routeStops"]
+    )
     print("\n".join(report.lines), flush=True)
     problems = []
     if report.failures:
@@ -614,6 +859,12 @@ def run(output: Path, manifest: Path, cache: Path, refresh: bool) -> int:
         drop = merge.sharp_drop_reason(merge.counts_of(previous), current_counts)
         if drop:
             problems.append(drop)
+        fewer = operators.fewer_route_stop_lines_reason(
+            operators.route_stop_line_count(previous),
+            operators.route_stop_line_count(arrays),
+        )
+        if fewer:
+            problems.append(fewer)
         previous_hash = merge.content_hash(previous["routes"], previous["stops"], previous["routeStops"])
         new_hash = merge.content_hash(arrays["routes"], arrays["stops"], arrays["routeStops"])
         if not problems and previous_hash == new_hash:
@@ -625,6 +876,9 @@ def run(output: Path, manifest: Path, cache: Path, refresh: bool) -> int:
 
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     document = merge.build_document(arrays, generated_at)
+    recomputed = merge.content_hash(document["routes"], document["stops"], document["routeStops"])
+    if recomputed != document["contentHash"]:
+        raise SourceFailure("contentHash does not match the merged arrays")
     text = merge.document_text(document)
     manifest_doc = {
         "schema": document["schema"],
@@ -632,11 +886,24 @@ def run(output: Path, manifest: Path, cache: Path, refresh: bool) -> int:
         "generatedAt": generated_at,
         "counts": document["counts"],
     }
+    if manifest_doc["contentHash"] != recomputed:
+        raise SourceFailure("manifest contentHash does not match the JSON")
     atomic_write(output, text)
     atomic_write(manifest, json.dumps(manifest_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+    written = json.loads(output.read_text(encoding="utf-8"))
+    written_hash = merge.content_hash(written["routes"], written["stops"], written["routeStops"])
+    written_manifest = json.loads(manifest.read_text(encoding="utf-8"))
+    if written_hash != written_manifest.get("contentHash") or written.get("contentHash") != written_hash:
+        raise SourceFailure("written JSON and manifest failed the contentHash check")
     print(f"contentHash {document['contentHash']}", flush=True)
     print(f"wrote {output} ({output.stat().st_size} bytes)", flush=True)
     print(f"wrote {manifest}", flush=True)
+    print(
+        "publish paths "
+        "https://static.orangehk.net/api/transport/BusStopTime/bus_routes_fares.json "
+        "https://static.orangehk.net/api/transport/BusStopTime/bus_routes_fares.manifest.json",
+        flush=True,
+    )
     return 0
 
 

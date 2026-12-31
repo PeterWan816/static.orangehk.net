@@ -1,6 +1,12 @@
 # Merged Bus Aura routes/fares JSON.
 # Separate from convert.yml, which only refreshes bus_routes_google.json (route lines).
 # This workflow must not stage api/transport/cubus/ or bus_routes_google.json.
+# A successful run overwrites the fixed repository paths that static.orangehk.net
+# serves, the same way bus_routes_google.json is already published:
+#   https://static.orangehk.net/api/transport/BusStopTime/bus_routes_fares.json
+#   https://static.orangehk.net/api/transport/BusStopTime/bus_routes_fares.manifest.json
+# The site serves the default branch. This prototype commits those two files on
+# the feature branch only. It does not merge to main and it never force-pushes.
 
 name: Merge bus routes and fares
 
@@ -68,18 +74,40 @@ jobs:
       - name: Build merged JSON
         run: python -u scripts/bus_routes_fares/import_bus_routes_fares.py
 
-      - name: Record hash and counts
+      - name: Hash-check the manifest and reject fewer route-stop lines
         run: |
           python - << 'PY'
-          import json, os
+          import json, os, sys
+          sys.path.insert(0, "scripts/bus_routes_fares")
+          import merge_logic as merge
+          import operator_merge as operators
+
+          document = json.load(open("api/transport/BusStopTime/bus_routes_fares.json"))
           manifest = json.load(open("api/transport/BusStopTime/bus_routes_fares.manifest.json"))
+          recomputed = merge.content_hash(document["routes"], document["stops"], document["routeStops"])
+          if document.get("contentHash") != recomputed or manifest.get("contentHash") != recomputed:
+              raise SystemExit("contentHash check failed")
+          current = operators.route_stop_line_count(document)
+          previous_path = "api/transport/BusStopTime/bus_routes_fares.json"
+          # The checkout still has the previous committed file until this step's
+          # working tree is compared with git. Use HEAD for the previous count.
+          import subprocess
+          previous_blob = subprocess.check_output(["git", "show", f"HEAD:{previous_path}"])
+          previous = json.loads(previous_blob.decode("utf-8"))
+          previous_count = operators.route_stop_line_count(previous)
+          reason = operators.fewer_route_stop_lines_reason(previous_count, current)
+          if reason:
+              raise SystemExit(reason)
           summary = os.environ["GITHUB_STEP_SUMMARY"]
           with open(summary, "a", encoding="utf-8") as handle:
               handle.write("## Merged bus routes and fares\n\n")
               handle.write(f"- contentHash: `{manifest['contentHash']}`\n")
               handle.write(f"- generatedAt: `{manifest['generatedAt']}`\n")
               handle.write(f"- counts: `{json.dumps(manifest['counts'], sort_keys=True)}`\n")
+              handle.write("- json: `https://static.orangehk.net/api/transport/BusStopTime/bus_routes_fares.json`\n")
+              handle.write("- manifest: `https://static.orangehk.net/api/transport/BusStopTime/bus_routes_fares.manifest.json`\n")
           print(json.dumps(manifest, sort_keys=True))
+          print(f"route-stop lines {previous_count} -> {current}")
           PY
 
       - name: Upload merged JSON

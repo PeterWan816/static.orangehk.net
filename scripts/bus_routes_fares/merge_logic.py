@@ -6,9 +6,9 @@ BusStopApp-IOS- main 474a0bf
   MyApp/Core/Network/MTRBus.swift
   MyApp/Extensions/TransitHelper.swift  (normalizedBound)
 
-This module stops where performImport stops. It does not run
-KMBOnlyMapStopPromoter, HK80Converter, CU BUS, or polyline import.
-Coordinates stay raw HK80 easting/northing.
+This module stops where performImport stops. The operator sequence merge
+runs afterwards in operator_merge.py. CU BUS and polyline import stay out.
+Government coordinates stay raw HK80 easting/northing.
 """
 
 from __future__ import annotations
@@ -637,6 +637,7 @@ def locked_case_report(
     routes: list[dict],
     stops: list[dict],
     gov_routes: list[GovRoute] | None = None,
+    route_stops: list[dict] | None = None,
 ) -> LockedCaseReport:
     """Spot-checks the research notes called out as locked."""
     report = LockedCaseReport()
@@ -705,6 +706,29 @@ def locked_case_report(
         report.fail("307 inbound has no ctbBound")
     if not bound_307p:
         report.fail("307P has no ctbBound")
+    inbound_ids = {route["routeId"] for route in inbound_307}
+    report.add(f"307 inbound bound rows={len(inbound_307)} ids={sorted(inbound_ids)}")
+    if route_stops is not None:
+        inbound_rows = [
+            row
+            for row in route_stops
+            if row.get("routeNumber") == "307" and row.get("bound") == "I" and row.get("routeId") in inbound_ids
+        ]
+        stop_by_key = {
+            (str(stop.get("companyCode")), str(stop.get("stopId"))): stop for stop in stops
+        }
+        names = []
+        for row in inbound_rows:
+            stop = stop_by_key.get((str(row.get("companyCode")), str(row.get("stopId"))))
+            if stop:
+                names.append(str(stop.get("nameTc") or "") + " " + str(stop.get("nameEn") or ""))
+        joined = " | ".join(names)
+        report.add(f"307 inbound merged stops={len(inbound_rows)}")
+        if not any("香港站" in name or "Hong Kong Station" in name for name in names):
+            report.fail("307 inbound is missing the Hong Kong Station patch")
+        if not any("高士威" in name or "Causeway Road" in name for name in names):
+            report.fail("307 inbound is missing the Victoria Park Causeway Road patch")
+        report.add("307 inbound names: " + joined)
     unbound_307 = [
         route
         for route in routes
@@ -736,12 +760,12 @@ def locked_case_report(
     route_872 = _routes_named(routes, "872")
     report.add(
         f"KMB-only promotion rows={len(promoted)} "
-        f"route 872 rows={len(route_872)} (872 is a post-import client route; a gov 872 would use a numeric route id)"
+        f"route 872 rows={len(route_872)}"
     )
-    if promoted:
-        report.fail("KMB-only promotion rows are in the JSON")
-    if any(str(route["routeId"]).startswith(KMB_ONLY_ROUTE_ID_PREFIX) for route in route_872):
-        report.fail("route 872 was inserted by the KMB-only promoter")
+    if not promoted:
+        report.fail("KMB-only routes are missing")
+    if route_872 and not any(str(route["routeId"]).startswith(KMB_ONLY_ROUTE_ID_PREFIX) for route in route_872):
+        report.fail("route 872 is present without a KMBONLY- id")
 
     cuhk = sum(1 for route in routes if route["companyCode"] == "CUHK")
     report.add(f"CUHK routes={cuhk}")

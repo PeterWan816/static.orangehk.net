@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compare_bus_routes_fares as compare
 import import_bus_routes_fares as importer
 import merge_logic as merge
+import operator_merge as operators
 
 
 def variant(stop_count: int, first: str, last: str, route: str | None = None, native: str | None = None) -> merge.Variant:
@@ -290,6 +291,146 @@ class KmbStopDownloadTests(unittest.TestCase):
             ]
         }
         self.assertEqual(importer.terminal_stop_ids(payload), ["A", "C"])
+
+
+def _gov_stop(stop_id: str, name_tc: str, name_en: str, x: float, y: float) -> dict:
+    return {
+        "stopId": stop_id,
+        "companyCode": "KMB+CTB",
+        "nameEn": name_en,
+        "nameTc": name_tc,
+        "x": x,
+        "y": y,
+    }
+
+
+class OperatorMergeTests(unittest.TestCase):
+    def test_hui_characters_match(self) -> None:
+        self.assertTrue(operators.names_match("中環滙豐總行大廈", "中環匯豐總行大廈"))
+        self.assertEqual(operators.fold_name("滙豐"), operators.fold_name("匯豐"))
+
+    def test_stop_id_matches_before_name(self) -> None:
+        gov = [
+            _gov_stop("100", "甲站", "Stop A", 836694, 819070),
+            _gov_stop("200", "乙站", "Stop B", 836800, 819200),
+        ]
+        operator = operators.OperatorStop("100", 1, "完全不同", "Different", 22.28, 114.16)
+        matched, reason = operators.match_operator_stop(operator, gov, set())
+        self.assertEqual(reason, "id")
+        self.assertEqual(matched["stopId"], "100")
+
+    def test_sequence_alone_does_not_match(self) -> None:
+        gov = [_gov_stop("100", "中環碼頭", "Central Ferry", 834000, 816000)]
+        # Same sequence index, different id, different name, far away.
+        operator = operators.OperatorStop("999", 1, "大埔中心", "Tai Po Centre", 22.45, 114.17)
+        matched, reason = operators.match_operator_stop(operator, gov, set())
+        self.assertIsNone(matched)
+        self.assertEqual(reason, "patch")
+
+    def test_name_plus_nearby_coordinates_match(self) -> None:
+        # Convert a known HK80 point and place the operator stop on it.
+        lat, lon = operators.hk80_to_wgs84(836694.05, 819069.80)
+        gov = [_gov_stop("100", "香港站", "Hong Kong Station", 836694.05, 819069.80)]
+        operator = operators.OperatorStop("001196", 1, "香港站", "Hong Kong Station", lat, lon)
+        matched, reason = operators.match_operator_stop(operator, gov, set())
+        self.assertEqual(reason, "name")
+        self.assertEqual(matched["stopId"], "100")
+
+    def test_same_name_far_away_does_not_match(self) -> None:
+        gov = [_gov_stop("100", "香港站", "Hong Kong Station", 836694.05, 819069.80)]
+        operator = operators.OperatorStop("001196", 1, "香港站", "Hong Kong Station", 22.45, 114.17)
+        matched, reason = operators.match_operator_stop(operator, gov, set())
+        self.assertIsNone(matched)
+        self.assertEqual(reason, "patch")
+
+    def test_citybus_307_keeps_hong_kong_station_and_victoria_park_patches(self) -> None:
+        lat, lon = operators.hk80_to_wgs84(834500, 816000)
+        arrays = {
+            "routes": [
+                {
+                    "routeId": "1757",
+                    "routeNumber": "307",
+                    "companyCode": "KMB+CTB",
+                    "bound": "I",
+                    "ctbBound": "I",
+                    "kmbBound": "I",
+                    "kmbServiceType": "1",
+                    "stopCount": 1,
+                    "nlbNativeRouteId": None,
+                }
+            ],
+            "stops": [_gov_stop("240", "中環碼頭", "Central Ferry", 834500, 816000)],
+            "routeStops": [
+                {
+                    "routeId": "1757",
+                    "companyCode": "KMB+CTB",
+                    "routeNumber": "307",
+                    "bound": "I",
+                    "seq": 1,
+                    "stopId": "240",
+                }
+            ],
+        }
+        ctb_catalogue = operators.StopCatalogue(
+            {
+                "001196": operators.OperatorStop("001196", 0, "香港站", "Hong Kong Station", lat - 0.01, lon),
+                "001145": operators.OperatorStop("001145", 0, "中環碼頭", "Central Ferry", lat, lon),
+                "001213": operators.OperatorStop("001213", 0, "維多利亞公園, 高士威道", "Victoria Park, Causeway Road", lat + 0.01, lon),
+            }
+        )
+        sequence = [
+            operators.OperatorStop("001196", 1),
+            operators.OperatorStop("001145", 2),
+            operators.OperatorStop("001213", 3),
+        ]
+        merged = operators.apply_operator_sequences(
+            arrays, {}, {"307-I": sequence}, {}, operators.StopCatalogue(), ctb_catalogue, operators.StopCatalogue()
+        )
+        rows = sorted(merged["routeStops"], key=lambda row: row["seq"])
+        self.assertEqual([row["seq"] for row in rows], [1, 2, 3])
+        self.assertEqual(rows[0]["stopId"], "001196")
+        self.assertTrue(rows[0]["patch"])
+        self.assertEqual(rows[1]["stopId"], "240")
+        self.assertFalse(rows[1]["patch"])
+        self.assertEqual(rows[2]["stopId"], "001213")
+        self.assertTrue(rows[2]["patch"])
+        patch_names = {stop["nameEn"] for stop in merged["stops"] if stop.get("patch")}
+        self.assertIn("Hong Kong Station", patch_names)
+        self.assertIn("Victoria Park, Causeway Road", patch_names)
+
+    def test_kmb_only_routes_are_added(self) -> None:
+        arrays = {"routes": [{"routeNumber": "1", "routeId": "10", "bound": "O", "companyCode": "KMB"}], "stops": [], "routeStops": []}
+        catalogue = operators.StopCatalogue(
+            {"ABC": operators.OperatorStop("ABC", 0, "測試站", "Test Stop", 22.3, 114.2)}
+        )
+        sequences = {("872", "O", "1"): [operators.OperatorStop("ABC", 1)]}
+        merged = operators.add_kmb_only_routes(
+            arrays,
+            [{"route": "872", "bound": "O", "service_type": "1", "orig_tc": "沙田", "dest_tc": "馬場", "orig_en": "Sha Tin", "dest_en": "Racecourse"}],
+            sequences,
+            catalogue,
+        )
+        self.assertTrue(any(str(route["routeId"]).startswith("KMBONLY-872") for route in merged["routes"]))
+        self.assertEqual(len(merged["routeStops"]), 1)
+        self.assertTrue(merged["routeStops"][0]["patch"])
+
+    def test_fewer_route_stop_lines_are_rejected(self) -> None:
+        self.assertIsNone(operators.fewer_route_stop_lines_reason(10, 10))
+        self.assertIsNone(operators.fewer_route_stop_lines_reason(10, 12))
+        reason = operators.fewer_route_stop_lines_reason(10, 9)
+        self.assertIsNotNone(reason)
+        self.assertIn("fewer", reason)
+
+    def test_hash_covers_merged_route_stops(self) -> None:
+        arrays = {
+            "routes": [{"routeId": "1", "routeNumber": "1"}],
+            "stops": [{"stopId": "9"}],
+            "routeStops": [{"routeId": "1", "seq": 1, "stopId": "9"}],
+        }
+        first = merge.content_hash(arrays["routes"], arrays["stops"], arrays["routeStops"])
+        arrays["routeStops"].append({"routeId": "1", "seq": 2, "stopId": "001196", "patch": True})
+        second = merge.content_hash(arrays["routes"], arrays["stops"], arrays["routeStops"])
+        self.assertNotEqual(first, second)
 
 
 class CompareTests(unittest.TestCase):
